@@ -786,9 +786,15 @@ def main():
         status = "ok"
         try:
             db = open_store(cfg)
-            done_at = already_done_today(db) if cmd == "secours" else None
+            # GitHub peut déclencher les tâches planifiées avec des heures de retard : le
+            # relevé principal peut alors arriver après le secours. Règle commune pour les
+            # deux : le premier qui arrive fait le relevé du jour, l'autre ne fait rien.
+            # Un relevé lancé à la main (ou sur PC) reste toujours complet.
+            scheduled = os.environ.get("GITHUB_EVENT_NAME") == "schedule"
+            done_at = already_done_today(db) if (cmd == "secours" or scheduled) else None
             if done_at:
-                log("=== Relevé de secours : le relevé du jour a déjà réussi, rien à faire ===")
+                label = "de secours" if cmd == "secours" else "planifié"
+                log(f"=== Relevé {label} : le relevé du jour a déjà réussi, rien à faire ===")
                 # tableau de bord republié à l'identique, avec l'heure du relevé du matin
                 # (et non celle du secours) pour ne pas laisser croire à un nouveau relevé
                 build_dashboard(db, out, generated=done_at)

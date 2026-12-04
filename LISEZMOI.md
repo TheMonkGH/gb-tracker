@@ -38,7 +38,7 @@ Dans le dépôt : **Settings → Pages → Build and deployment → Source : Git
 
 Onglet **Actions → Relevé GameBanana → Run workflow → Run workflow**. Au bout de 3 à 5 minutes, ton tableau de bord est en ligne.
 
-Ensuite, le relevé se lance tout seul chaque jour vers 4h37 (heure de Paris en hiver, 5h37 en été). GitHub peut retarder, voire sauter, une tâche planifiée : un relevé de secours passe donc vers 16h37 (17h37 en été). Il ne fait rien si celui du matin a réussi, et prend le relais sinon.
+Ensuite, le relevé se lance tout seul chaque jour vers 4h37 (heure de Paris en hiver, 5h37 en été). GitHub peut retarder (parfois de plusieurs heures), voire sauter, une tâche planifiée : un relevé de secours passe donc vers 16h37 (17h37 en été). Le premier des deux qui arrive fait le relevé du jour, l'autre ne fait rien. Un relevé lancé à la main avec *Run workflow* est toujours complet.
 
 ### 6. Arrêter la version PC
 
