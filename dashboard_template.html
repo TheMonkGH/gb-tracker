@@ -45,6 +45,7 @@ button.pill[aria-pressed="true"] { background: var(--text-primary); color: var(-
 .legend { display: flex; gap: 16px; color: var(--text-secondary); font-size: 12.5px; }
 .legend i { display: inline-block; width: 18px; height: 0; border-top: 2px solid var(--series-1); vertical-align: middle; margin-right: 6px; }
 .legend i.ref { border-top: 2px dashed var(--ref); }
+.legend i.upd { width: 0; height: 12px; border-top: 0; border-left: 2px dotted var(--text-muted); margin: 0 8px 0 4px; }
 .chart { position: relative; }
 .chart svg { display: block; width: 100%; height: auto; overflow: visible; }
 .tip { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border);
@@ -125,6 +126,15 @@ function launchOf(id) {
   if (!(t > trackStart && t < timeOf(a[0].day))) return null;
   return { t, day: isoLocal(new Date(t)) };
 }
+
+// mises à jour publiées de mes mods : [mod_id, horodatage, titre, version]
+const updatesOf = new Map();
+for (const [id, ts, name, version] of (DATA.updates || [])) {
+  if (!updatesOf.has(id)) updatesOf.set(id, []);
+  updatesOf.get(id).push({ t: ts * 1000, name, version });
+}
+const upLabel = u => u.version ? (/^v/i.test(u.version) ? u.version : "v" + u.version) : "MàJ";
+const fmtWhen = ms => new Date(ms).toLocaleString("fr-FR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
 function latest(id) { const a = series.get(id); return a ? a[a.length - 1] : null; }
 function valueAt(id, day, metric) { // valeur relevée ce jour-là (accès direct, pas de boucle)
@@ -254,18 +264,19 @@ function buildSeries(m) {
   const a = series.get(m.mod_id) || [], k = state.metric;
   const L = launchOf(m.mod_id);
   if (state.mode === "total") {
-    const tot = a.map(s => ({ day: s.day, v: s[k] }));
-    if (L && a.length && L.day < a[0].day) tot.unshift({ day: L.day, v: 0, launch: true }); // départ à 0 le jour de la sortie
+    const tot = a.map(s => ({ day: s.day, v: s[k], t: timeOf(s.day) }));
+    if (L && a.length && L.day < a[0].day) tot.unshift({ day: L.day, v: 0, launch: true, t: L.t }); // départ à 0 le jour de la sortie
+    tot.forEach((p, i) => p.from = i ? tot[i - 1].t : -Infinity); // période couverte : depuis le point précédent
     return { mine: tot, ref: null };
   }
   const pts = [];
   if (L && a.length) { // premier jour de vie : de la publication au premier relevé
     const gap = (timeOf(a[0].day) - L.t) / DAY;
-    if (gap > 0.25) pts.push({ day: a[0].day, v: a[0][k] / gap, launch: true });
+    if (gap > 0.25) pts.push({ day: a[0].day, v: a[0][k] / gap, launch: true, from: L.t, t: timeOf(a[0].day) });
   }
   for (let i = 1; i < a.length; i++) {
     const gap = spanDays(a[i - 1].day, a[i].day); // vrai temps écoulé : gain ramené à 24 h
-    if (gap > 0) pts.push({ day: a[i].day, v: (a[i][k] - a[i - 1][k]) / gap });
+    if (gap > 0) pts.push({ day: a[i].day, v: (a[i][k] - a[i - 1][k]) / gap, from: timeOf(a[i - 1].day), t: timeOf(a[i].day) });
   }
   const peers = catPeers(m).filter(id => !mods.get(id).is_mine); // médiane = les AUTRES moddeurs
   const ref = [];
@@ -297,7 +308,13 @@ function drawChart(m) {
   const pts = full.mine.filter(p => inRange(p.day));
   const ref = full.ref ? full.ref.filter(p => inRange(p.day)) : null;
   const box = document.getElementById("chart"), svg = box.querySelector("svg"), tip = box.querySelector(".tip");
-  document.getElementById("legend").innerHTML = ref && ref.length ? `<span><i></i>${esc(m.name)}</span><span><i class="ref"></i>Médiane de la catégorie</span>` : "";
+  // mises à jour couvertes par un point affiché (le point qui suit la mise à jour en montre l'effet)
+  const ups = (updatesOf.get(m.mod_id) || []).filter(u => pts.some(p => u.t > p.from && u.t <= p.t));
+  const leg = [];
+  if ((ref && ref.length) || ups.length) leg.push(`<span><i></i>${esc(m.name)}</span>`);
+  if (ref && ref.length) leg.push(`<span><i class="ref"></i>Médiane de la catégorie</span>`);
+  if (ups.length) leg.push(`<span><i class="upd"></i>Mise à jour du mod</span>`);
+  document.getElementById("legend").innerHTML = leg.join("");
   if (pts.length < 2) {
     const msg = full.mine.length >= 2
       ? `Pas assez de relevés sur ${state.range === "7" ? "les 7 derniers jours" : "les 30 derniers jours"} : choisis une période plus longue.`
@@ -315,6 +332,17 @@ function drawChart(m) {
     const gap = i && (toDate(p.day) - toDate(arr[i - 1].day)) / DAY > 3; // trou de plus de 3 jours : on lève le crayon
     return `${i && !gap ? "L" : "M"}${x(p.day).toFixed(1)},${y(p.v).toFixed(1)}`;
   }).join("");
+  const xUp = u => {
+    const i = pts.findIndex(p => u.t > p.from && u.t <= p.t);
+    if (i <= 0) return x(pts[Math.max(0, i)].day);
+    const a0 = pts[i - 1], a1 = pts[i], f = Math.min(1, Math.max(0, (u.t - a0.t) / Math.max(1, a1.t - a0.t)));
+    return x(a0.day) + (x(a1.day) - x(a0.day)) * f;
+  };
+  const marks = ups.map(u => {
+    const ux = xUp(u), right = ux > W - R - 70;
+    return `<line x1="${ux.toFixed(1)}" x2="${ux.toFixed(1)}" y1="${T}" y2="${H - B}" stroke="var(--text-muted)" stroke-width="1.5" stroke-dasharray="2 3"/>
+      <text x="${(right ? ux - 5 : ux + 5).toFixed(1)}" y="${T + 11}" text-anchor="${right ? "end" : "start"}" font-size="11.5" fill="var(--text-secondary)">${esc(upLabel(u))}</text>`;
+  }).join("");
   const nX = Math.min(6, pts.length), xt = [];
   for (let i = 0; i < nX; i++) xt.push(pts[Math.round(i * (pts.length - 1) / Math.max(1, nX - 1))].day);
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
@@ -322,6 +350,7 @@ function drawChart(m) {
     ${ticks.map(v => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--grid)"/>
       <text x="${L - 8}" y="${y(v) + 4}" text-anchor="end" font-size="11.5" fill="var(--text-muted)">${fmt(v)}</text>`).join("")}
     ${[...new Set(xt)].map(d => `<text x="${x(d)}" y="${H - 8}" text-anchor="middle" font-size="11.5" fill="var(--text-muted)">${dayLabel(d)}</text>`).join("")}
+    ${marks}
     ${ref && ref.length ? `<path d="${path(ref)}" fill="none" stroke="var(--ref)" stroke-width="2" stroke-dasharray="5 4"/>` : ""}
     <path d="${path(pts)}" fill="none" stroke="var(--series-1)" stroke-width="2" stroke-linejoin="round"/>
     <line id="xh" y1="${T}" y2="${H - B}" stroke="var(--text-muted)" stroke-width="1" visibility="hidden"/>
@@ -336,7 +365,7 @@ function drawChart(m) {
     dot.setAttribute("cx", x(best.day)); dot.setAttribute("cy", y(best.v)); dot.setAttribute("visibility", "visible");
     const unit = state.mode === "gain" ? " /jour" : "";
     tip.innerHTML = `<div>${toDate(best.day).toLocaleDateString("fr-FR", { weekday: "short", day: "numeric", month: "long" })}</div>
-      <div>${METRICS[state.metric]} : <b>${fmt(best.v)}</b>${unit}</div>${best.launch ? `<div style="color:var(--text-muted)">${state.mode === "gain" ? "Premier jour : depuis la publication" : "Publication"} (${new Date(m.date_added * 1000).toLocaleString("fr-FR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })})</div>` : ""}${refMap.has(best.day) ? `<div style="color:var(--text-muted)">Médiane catégorie : <b>${fmt(refMap.get(best.day))}</b>${unit}</div>` : ""}`;
+      <div>${METRICS[state.metric]} : <b>${fmt(best.v)}</b>${unit}</div>${best.launch ? `<div style="color:var(--text-muted)">${state.mode === "gain" ? "Premier jour : depuis la publication" : "Publication"} (${new Date(m.date_added * 1000).toLocaleString("fr-FR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })})</div>` : ""}${ups.filter(u => u.t > best.from && u.t <= best.t).map(u => `<div style="color:var(--text-secondary)">Mise à jour${u.version ? " " + esc(upLabel(u)) : ""}${u.name ? ` « ${esc(u.name)} »` : ""} · ${fmtWhen(u.t)}</div>`).join("")}${refMap.has(best.day) ? `<div style="color:var(--text-muted)">Médiane catégorie : <b>${fmt(refMap.get(best.day))}</b>${unit}</div>` : ""}`;
     tip.style.display = "block";
     const bx = x(best.day) * r.width / W, flip = bx > r.width - 220;
     tip.style.left = (flip ? bx - tip.offsetWidth - 12 : bx + 12) + "px";
