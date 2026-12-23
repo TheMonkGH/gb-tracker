@@ -254,11 +254,16 @@ def is_mod(rec):
 
 
 def profile(api, mod_id):
+    """Fiche d'un mod. Renvoie None si l'échec est passager (freinage, réseau, panne
+    de GameBanana : ça vaut le coup de réessayer plus tard), False si le mod n'est
+    pas lisible pour de bon (supprimé, privé, retenu, introuvable)."""
     p = api.get(f"/Mod/{int(mod_id)}/ProfilePage")
-    if "__error__" in p or not p.get("_idRow"):
-        return None
+    if "__error__" in p:
+        return False if str(p["__error__"]).startswith("HTTP 4") else None
+    if not p.get("_idRow"):
+        return False
     if p.get("_bIsTrashed") or p.get("_bIsPrivate") or p.get("_bIsWithheld"):
-        return None
+        return False
     cat = p.get("_aCategory") or {}
     sup = p.get("_aSuperCategory") or {}
     game = p.get("_aGame") or {}
@@ -572,6 +577,9 @@ def snapshot(cfg, db):
     return status
 
 
+RETRY_PAUSE = 60   # secondes de pause avant de réessayer les mods ratés en route
+
+
 def _snapshot(cfg, api, db, w, counts):
     member = int(cfg.get("member_id") or 0)
 
@@ -591,7 +599,7 @@ def _snapshot(cfg, api, db, w, counts):
                                   " (le nombre à la fin de l'URL gamebanana.com/mods/123)")
         return
 
-    mine = []
+    mine, failed = [], []   # failed : mods ratés pour une raison passagère, réessayés à la fin
     for mid in my_ids:
         counts["expected"] += 1
         p = profile(api, mid)
@@ -600,6 +608,8 @@ def _snapshot(cfg, api, db, w, counts):
             w.add(p, True)
             mine.append(p)
             log(f"Mon mod : {p['name']} — {p['downloads']} DL, {p['likes']} likes, {p['views']} vues")
+        elif p is None:
+            failed.append((mid, True))
     w.flush()
 
     # 2) Concurrents de chaque catégorie
@@ -607,6 +617,10 @@ def _snapshot(cfg, api, db, w, counts):
     for p in mine:
         if p["cat_id"]:
             cats[p["cat_id"]] = p["cat_name"]
+    for mid, _ in failed:   # mon mod raté : sa catégorie connue d'un relevé précédent reste comparée
+        row = db.execute("SELECT cat_id, cat_name FROM mods WHERE mod_id = ?", (mid,)).fetchone()
+        if row and row[0]:
+            cats.setdefault(int(row[0]), row[1])
     if cats:
         tpl = discover(api, cfg, "category", next(iter(cats)))
         if tpl:
@@ -625,8 +639,27 @@ def _snapshot(cfg, api, db, w, counts):
                     if p:
                         counts["ok"] += 1
                         w.add(p, False)
+                    elif p is None:
+                        failed.append((mid, False))
         else:
             counts["problems"].append("comparaison par catégorie indisponible : seuls tes mods sont relevés")
+
+    # 3) Reprise : après une pause, un seul nouvel essai pour les mods ratés en route
+    #    (freinage de GameBanana, coupure réseau...). Les mods supprimés ou privés ne sont pas réessayés.
+    if failed:
+        w.flush()
+        log(f"Reprise : {len(failed)} mod(s) non relevé(s) en route, nouvel essai dans {RETRY_PAUSE} s")
+        time.sleep(RETRY_PAUSE)
+        got = 0
+        for mid, is_mine in failed:
+            p = profile(api, mid)
+            if p:
+                counts["ok"] += 1
+                got += 1
+                w.add(p, is_mine)
+                if is_mine:
+                    log(f"Mon mod : {p['name']} — {p['downloads']} DL, {p['likes']} likes, {p['views']} vues")
+        log(f"Reprise : {got}/{len(failed)} récupéré(s)")
 
 # --------------------------------------------------------------------------
 # Dashboard

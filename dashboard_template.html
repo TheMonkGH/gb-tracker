@@ -114,21 +114,40 @@ function spanDays(d0, d1) { // temps réellement écoulé entre deux relevés, e
   return (toDate(d1) - toDate(d0)) / DAY;
 }
 
+const timeOf = d => { const t = dayTimes.get(d); return t && !isNaN(t) ? t.getTime() : toDate(d).getTime(); };
+// Mod publié après le début du suivi : à la publication, tout vaut 0. Ce point « 0 » permet de compter
+// ce que le mod a gagné entre sa sortie et son premier relevé (sinon ces heures-là n'apparaissent nulle part).
+const trackStart = days.length ? timeOf(days[0]) : Infinity;
+function launchOf(id) {
+  const m = mods.get(id), a = series.get(id);
+  if (!m || !m.date_added || !a || !a.length) return null;
+  const t = m.date_added * 1000;
+  if (!(t > trackStart && t < timeOf(a[0].day))) return null;
+  return { t, day: isoLocal(new Date(t)) };
+}
+
 function latest(id) { const a = series.get(id); return a ? a[a.length - 1] : null; }
 function valueAt(id, day, metric) { // valeur relevée ce jour-là (accès direct, pas de boucle)
   const s = byDay.has(id) && byDay.get(id).get(day);
   return s ? s[metric] : null;
 }
 function gain(id, metric, windowDays) { // gain sur la fenêtre (ou ce qui est dispo)
-  const a = series.get(id); if (!a || a.length < 2) return null;
+  const a = series.get(id); if (!a || !a.length) return null;
   const end = a[a.length - 1];
   const t = toDate(end.day); t.setDate(t.getDate() - windowDays);
   const target = isoLocal(t); // date locale (toISOString passait en UTC : décalage d'un jour)
   let start = a[0]; for (const s of a) { if (s.day <= target) start = s; }
-  if (start === end) return null;
-  const span = spanDays(start.day, end.day);
+  let v0, span;
+  const L = launchOf(id);
+  if (L && start === a[0] && a[0].day > target) {
+    // la fenêtre remonte avant le premier relevé d'un mod publié pendant le suivi : on part de sa publication
+    v0 = 0; span = (timeOf(end.day) - L.t) / DAY;
+  } else {
+    if (start === end) return null;
+    v0 = start[metric]; span = spanDays(start.day, end.day);
+  }
   if (!(span > 0.25)) return null; // moins de 6 h d'écart : trop court pour un rythme fiable
-  return { value: end[metric] - start[metric], span, perDay: (end[metric] - start[metric]) / span };
+  return { value: end[metric] - v0, span, perDay: (end[metric] - v0) / span };
 }
 function ageDays(m) { // âge au moment du dernier relevé (heure exacte si connue)
   if (!m.date_added) return null;
@@ -233,8 +252,17 @@ function render() {
 // ---------- graphique ----------
 function buildSeries(m) {
   const a = series.get(m.mod_id) || [], k = state.metric;
-  if (state.mode === "total") return { mine: a.map(s => ({ day: s.day, v: s[k] })), ref: null };
+  const L = launchOf(m.mod_id);
+  if (state.mode === "total") {
+    const tot = a.map(s => ({ day: s.day, v: s[k] }));
+    if (L && a.length && L.day < a[0].day) tot.unshift({ day: L.day, v: 0, launch: true }); // départ à 0 le jour de la sortie
+    return { mine: tot, ref: null };
+  }
   const pts = [];
+  if (L && a.length) { // premier jour de vie : de la publication au premier relevé
+    const gap = (timeOf(a[0].day) - L.t) / DAY;
+    if (gap > 0.25) pts.push({ day: a[0].day, v: a[0][k] / gap, launch: true });
+  }
   for (let i = 1; i < a.length; i++) {
     const gap = spanDays(a[i - 1].day, a[i].day); // vrai temps écoulé : gain ramené à 24 h
     if (gap > 0) pts.push({ day: a[i].day, v: (a[i][k] - a[i - 1][k]) / gap });
@@ -242,6 +270,7 @@ function buildSeries(m) {
   const peers = catPeers(m).filter(id => !mods.get(id).is_mine); // médiane = les AUTRES moddeurs
   const ref = [];
   if (peers.length >= 3) for (let i = 0; i < pts.length; i++) {
+    if (pts[i].launch) continue; // pas de médiane pour le premier jour de vie : rien de comparable chez les autres
     const p = pts[i], j = a.findIndex(s => s.day === p.day), prevDay = a[j - 1].day;
     const gap = spanDays(prevDay, p.day); // mêmes relevés, donc même durée que pour ton mod
     const vals = peers.map(id => { const v1 = valueAt(id, p.day, k), v0 = valueAt(id, prevDay, k); return v1 != null && v0 != null ? (v1 - v0) / gap : null; });
@@ -307,7 +336,7 @@ function drawChart(m) {
     dot.setAttribute("cx", x(best.day)); dot.setAttribute("cy", y(best.v)); dot.setAttribute("visibility", "visible");
     const unit = state.mode === "gain" ? " /jour" : "";
     tip.innerHTML = `<div>${toDate(best.day).toLocaleDateString("fr-FR", { weekday: "short", day: "numeric", month: "long" })}</div>
-      <div>${METRICS[state.metric]} : <b>${fmt(best.v)}</b>${unit}</div>${refMap.has(best.day) ? `<div style="color:var(--text-muted)">Médiane catégorie : <b>${fmt(refMap.get(best.day))}</b>${unit}</div>` : ""}`;
+      <div>${METRICS[state.metric]} : <b>${fmt(best.v)}</b>${unit}</div>${best.launch ? `<div style="color:var(--text-muted)">${state.mode === "gain" ? "Premier jour : depuis la publication" : "Publication"} (${new Date(m.date_added * 1000).toLocaleString("fr-FR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })})</div>` : ""}${refMap.has(best.day) ? `<div style="color:var(--text-muted)">Médiane catégorie : <b>${fmt(refMap.get(best.day))}</b>${unit}</div>` : ""}`;
     tip.style.display = "block";
     const bx = x(best.day) * r.width / W, flip = bx > r.width - 220;
     tip.style.left = (flip ? bx - tip.offsetWidth - 12 : bx + 12) + "px";
