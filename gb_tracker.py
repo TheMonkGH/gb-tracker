@@ -285,7 +285,29 @@ def profile(api, mod_id):
         "posts": int(p.get("_nPostCount") or 0),
         "subscribers": int(p.get("_nSubscriberCount") or 0),
         "thanks": int(p.get("_nThanksCount") or 0),
+        # nombre de mises à jour publiées (None si GameBanana ne le dit pas)
+        "updates_count": int(p["_nUpdatesCount"]) if str(p.get("_nUpdatesCount", "")).isdigit() else None,
     }
+
+def fetch_updates(api, mod_id):
+    """Mises à jour publiées d'un mod (onglet « Updates » de GameBanana) :
+    liste de (mod_id, update_id, horodatage, titre, version), ou None en cas d'échec."""
+    rows, page = [], 1
+    while page <= 20:
+        d = api.get(f"/Mod/{int(mod_id)}/Updates?_nPage={page}&_nPerpage=50")
+        if not isinstance(d, (dict, list)) or (isinstance(d, dict) and "__error__" in d):
+            return None
+        recs = records_of(d)
+        for r in recs:
+            if r.get("_idRow") and r.get("_tsDateAdded"):
+                rows.append((int(mod_id), int(r["_idRow"]), int(r["_tsDateAdded"]),
+                             str(r.get("_sName") or ""), str(r.get("_sVersion") or "")))
+        meta = d.get("_aMetadata") if isinstance(d, dict) else None
+        if not recs or not isinstance(meta, dict) or meta.get("_bIsComplete", True):
+            break
+        page += 1
+    return rows
+
 
 # --------------------------------------------------------------------------
 # Découverte des endpoints de liste
@@ -384,6 +406,9 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE TABLE IF NOT EXISTS category_members (
   day TEXT, cat_id INTEGER, mod_id INTEGER, PRIMARY KEY (day, cat_id, mod_id)
 );
+CREATE TABLE IF NOT EXISTS updates (
+  mod_id INTEGER, update_id INTEGER PRIMARY KEY, ts INTEGER, name TEXT, version TEXT
+);
 """
 
 
@@ -441,6 +466,7 @@ def store(db, p, day, mine):
 # Les données vivent dans des fichiers texte versionnés par Git :
 #   data/mods.csv                         infos des mods (petit, réécrit)
 #   data/runs.csv                         bilan de chaque relevé
+#   data/updates.csv                      mises à jour publiées de mes mods
 #   data/snapshots/AAAA/AAAA-MM-JJ.csv    chiffres du jour (1 fichier par jour)
 #   data/categories/AAAA/AAAA-MM-JJ.csv   mods de chaque catégorie ce jour-là
 # Un fichier du jour n'est plus jamais modifié ensuite : Git ne stocke donc
@@ -450,7 +476,8 @@ def store(db, p, day, mine):
 # --------------------------------------------------------------------------
 
 DAILY_TABLES = {"snapshots": "snapshots", "category_members": "categories"}
-SINGLE_TABLES = {"mods": "mods.csv", "runs": "runs.csv"}
+SINGLE_TABLES = {"mods": "mods.csv", "runs": "runs.csv", "updates": "updates.csv"}
+SINGLE_ORDER = {"mods": "mod_id", "runs": "started", "updates": "mod_id, ts"}
 
 
 def _columns(db, table):
@@ -504,8 +531,7 @@ def dump_csv(db, data_dir, days=None):
     """Écrit les fichiers CSV. days=None : tous les jours (export initial)."""
     changed = 0
     for table, fname in SINGLE_TABLES.items():
-        order = "mod_id" if table == "mods" else "started"
-        rows = db.execute(f"SELECT * FROM {table} ORDER BY {order}").fetchall()
+        rows = db.execute(f"SELECT * FROM {table} ORDER BY {SINGLE_ORDER[table]}").fetchall()
         changed += _write_if_changed(os.path.join(data_dir, fname), _to_csv(db, table, rows))
     for table, sub in DAILY_TABLES.items():
         todo = days or [r[0] for r in db.execute(f"SELECT DISTINCT day FROM {table}")]
@@ -577,6 +603,20 @@ def snapshot(cfg, db):
     return status
 
 
+def refresh_updates(api, db, p):
+    """Met à jour la liste des mises à jour publiées d'un de mes mods.
+    Un échec n'empêche rien : on garde simplement la liste précédente."""
+    ups = [] if p.get("updates_count") == 0 else fetch_updates(api, p["mod_id"])
+    if ups is None:
+        log(f"Mises à jour de {p['name']} illisibles aujourd'hui : liste précédente conservée")
+        return
+    with db:
+        db.execute("DELETE FROM updates WHERE mod_id = ?", (p["mod_id"],))
+        db.executemany("INSERT OR REPLACE INTO updates VALUES (?,?,?,?,?)", ups)
+    if ups:
+        log(f"Mises à jour de {p['name']} : {', '.join((u[4] or u[3]) for u in ups)}")
+
+
 RETRY_PAUSE = 60   # secondes de pause avant de réessayer les mods ratés en route
 
 
@@ -611,6 +651,10 @@ def _snapshot(cfg, api, db, w, counts):
         elif p is None:
             failed.append((mid, True))
     w.flush()
+
+    # 1 bis) Mises à jour publiées de mes mods (pour les repères du graphique)
+    for p in mine:
+        refresh_updates(api, db, p)
 
     # 2) Concurrents de chaque catégorie
     cats = {}
@@ -659,6 +703,7 @@ def _snapshot(cfg, api, db, w, counts):
                 w.add(p, is_mine)
                 if is_mine:
                     log(f"Mon mod : {p['name']} — {p['downloads']} DL, {p['likes']} likes, {p['views']} vues")
+                    refresh_updates(api, db, p)
         log(f"Reprise : {got}/{len(failed)} récupéré(s)")
 
 # --------------------------------------------------------------------------
@@ -689,10 +734,14 @@ def export_data(db, generated=None):
             "SELECT day, MAX(started) FROM runs WHERE mods_ok > 0 GROUP BY day")}
     except sqlite3.OperationalError:
         runs, day_times = [], {}
+    # mises à jour de mes mods : [mod_id, horodatage, titre, version]
+    updates = [list(r) for r in db.execute(
+        """SELECT u.mod_id, u.ts, u.name, u.version FROM updates u
+           JOIN mods m USING (mod_id) WHERE m.is_mine = 1 ORDER BY u.ts""")]
     db.row_factory = None
     generated = generated or datetime.now().astimezone().isoformat(timespec="minutes")
-    return {"generated": generated, "mods": mods,
-            "snapshots": snaps, "category_members": members, "runs": runs, "day_times": day_times}
+    return {"generated": generated, "mods": mods, "snapshots": snaps, "category_members": members,
+            "runs": runs, "day_times": day_times, "updates": updates}
 
 
 def build_dashboard(db, out_path, generated=None):
