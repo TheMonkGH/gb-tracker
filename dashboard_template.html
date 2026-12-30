@@ -9,7 +9,7 @@
   color-scheme: light;
   --page: #f4f4f2; --surface-1: #fcfcfb; --border: #e3e2de;
   --text-primary: #0b0b0b; --text-secondary: #52514e; --text-muted: #7c7b76;
-  --grid: #ebeae6; --series-1: #2a78d6; --series-1-soft: #cde2fb; --ref: #8d8c87;
+  --grid: #ebeae6; --series-1: #2a78d6; --series-2: #f47230; --series-3: #00b894; --series-1-soft: #cde2fb; --ref: #8d8c87;
   --good: #0a7d32; --bad: #c4332f; --hl: #eef5fd;
 }
 @media (prefers-color-scheme: dark) {
@@ -17,7 +17,7 @@
     color-scheme: dark;
     --page: #121211; --surface-1: #1a1a19; --border: #2e2e2c;
     --text-primary: #f0efec; --text-secondary: #c3c2b7; --text-muted: #8f8e86;
-    --grid: #2a2a28; --series-1: #3987e5; --series-1-soft: #1c3557; --ref: #8f8e86;
+    --grid: #2a2a28; --series-1: #3987e5; --series-2: #e76624; --series-3: #00a888; --series-1-soft: #1c3557; --ref: #8f8e86;
     --good: #3fbf6a; --bad: #e66767; --hl: #1b2636;
   }
 }
@@ -43,9 +43,14 @@ button.pill[aria-pressed="true"] { background: var(--text-primary); color: var(-
 .up { color: var(--good); } .down { color: var(--bad); }
 .toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
 .legend { display: flex; gap: 16px; color: var(--text-secondary); font-size: 12.5px; }
-.legend i { display: inline-block; width: 18px; height: 0; border-top: 2px solid var(--series-1); vertical-align: middle; margin-right: 6px; }
-.legend i.ref { border-top: 2px dashed var(--ref); }
-.legend i.upd { width: 0; height: 12px; border-top: 0; border-left: 2px dotted var(--text-muted); margin: 0 8px 0 4px; }
+.legend i { display: inline-block; width: 18px; height: 0; border-top: 2px solid var(--text-secondary); vertical-align: middle; margin-right: 6px; }
+.legend i.ref { border-top: 2px dashed var(--text-secondary); }
+.chartbar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+.seg button.pill i { display: inline-block; vertical-align: middle; margin-right: 6px; }
+.seg button.pill i.sw { width: 9px; height: 9px; border-radius: 50%; }
+.seg button.pill i.upd { width: 0; height: 12px; border-left: 2px dotted currentColor; }
+.seg button.pill i.rel { width: 0; height: 12px; border-left: 2px dashed currentColor; }
+.seg button.pill[aria-pressed="false"] i.sw { opacity: .45; }
 .chart { position: relative; }
 .chart svg { display: block; width: 100%; height: auto; overflow: visible; }
 .tip { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border);
@@ -185,7 +190,10 @@ function median(arr) { const a = arr.filter(v => v != null && isFinite(v)).sort(
 const RANGES = { "7": "7 j", "30": "30 j", "all": "Tout" };
 let savedRange = "all";
 try { const v = localStorage.getItem("gbtracker.range"); if (v in RANGES) savedRange = v; } catch (e) {}
-const state = { mod: mine[0] && mine[0].mod_id, metric: "downloads", mode: "gain", range: savedRange, sort: "dl", sortDir: -1 };
+let savedMetrics = ["downloads", "likes", "views"], savedMarks = { upd: true, rel: true };
+try { const v = JSON.parse(localStorage.getItem("gbtracker.metrics")); if (Array.isArray(v) && v.length && v.every(k => k in METRICS)) savedMetrics = v; } catch (e) {}
+try { const v = JSON.parse(localStorage.getItem("gbtracker.marks")); if (v && typeof v === "object") savedMarks = { upd: v.upd !== false, rel: v.rel !== false }; } catch (e) {}
+const state = { mod: mine[0] && mine[0].mod_id, metrics: new Set(savedMetrics), marks: savedMarks, mode: "gain", range: savedRange, sort: "dl", sortDir: -1 };
 
 document.getElementById("sub").textContent = days.length
   ? `${days.length} relevé${days.length > 1 ? "s" : ""} du ${dayLabel(days[0])} au ${dayLabel(lastDay)} · généré le ${new Date(DATA.generated).toLocaleString("fr-FR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}`
@@ -238,18 +246,24 @@ function render() {
     <div class="card">
       <div class="toolbar">
         <h2 style="margin:0">Évolution</h2>
-        <div class="seg" id="metricSeg">${Object.entries(METRICS).map(([k, v]) => `<button class="pill" data-k="${k}" aria-pressed="${state.metric === k}">${v}</button>`).join("")}</div>
+        <div class="seg" id="metricSeg" title="Cliquer pour afficher ou masquer une courbe">${Object.entries(METRICS).map(([k, v]) => `<button class="pill" data-k="${k}" aria-pressed="${state.metrics.has(k)}"><i class="sw" style="background:${MCOLOR[k]}"></i>${v}</button>`).join("")}</div>
         <div class="seg" id="modeSeg"><button class="pill" data-k="gain" aria-pressed="${state.mode === "gain"}">Gain par jour</button><button class="pill" data-k="total" aria-pressed="${state.mode === "total"}">Total cumulé</button></div>
         <div class="seg" id="rangeSeg">${Object.entries(RANGES).map(([k, v]) => `<button class="pill" data-k="${k}" aria-pressed="${state.range === k}">${v}</button>`).join("")}</div>
       </div>
-      <div class="legend" id="legend"></div>
+      <div class="chartbar"><div class="legend" id="legend"></div><div class="seg" id="markSeg"></div></div>
       <div class="chart" id="chart"><svg></svg><div class="tip"></div></div>
     </div>
     <div class="card"><h2>Position dans « ${esc(m.cat_name || "?")} »</h2><div id="ranks"></div></div>
     <div class="card"><h2>Tous les mods de la catégorie</h2><div class="tablewrap" id="table"></div>
       <div class="note">Cliquer un en-tête pour trier. « DL/jour (7 j) » = téléchargements gagnés par jour sur la dernière semaine relevée.</div></div>`;
 
-  document.querySelectorAll("#metricSeg button").forEach(b => b.onclick = () => { state.metric = b.dataset.k; render(); });
+  document.querySelectorAll("#metricSeg button").forEach(b => b.onclick = () => {
+    const k = b.dataset.k;
+    if (state.metrics.has(k)) { if (state.metrics.size > 1) state.metrics.delete(k); } // il reste toujours au moins une courbe
+    else state.metrics.add(k);
+    try { localStorage.setItem("gbtracker.metrics", JSON.stringify([...state.metrics])); } catch (e) {}
+    render();
+  });
   document.querySelectorAll("#modeSeg button").forEach(b => b.onclick = () => { state.mode = b.dataset.k; render(); });
   document.querySelectorAll("#rangeSeg button").forEach(b => b.onclick = () => {
     state.range = b.dataset.k;
@@ -260,8 +274,14 @@ function render() {
 }
 
 // ---------- graphique ----------
-function buildSeries(m) {
-  const a = series.get(m.mod_id) || [], k = state.metric;
+// les trois mesures sur un seul graphique : une couleur fixe par mesure (elle ne change jamais
+// quand on en masque une), une seule échelle qui s'adapte aux courbes affichées
+const MKEYS = ["downloads", "likes", "views"];
+const MCOLOR = { downloads: "var(--series-1)", likes: "var(--series-2)", views: "var(--series-3)" };
+const MSHORT = { downloads: "Téléch.", likes: "Likes", views: "Vues" };
+
+function buildSeries(m, k) {
+  const a = series.get(m.mod_id) || [];
   const L = launchOf(m.mod_id);
   if (state.mode === "total") {
     const tot = a.map(s => ({ day: s.day, v: s[k], t: timeOf(s.day) }));
@@ -293,7 +313,24 @@ function buildSeries(m) {
   return { mine: pts, ref: ref.length ? ref : null };
 }
 
-function niceMax(v) { if (v <= 0) return 1; const p = Math.pow(10, Math.floor(Math.log10(v))); for (const f of [1, 2, 2.5, 5, 10]) if (f * p >= v) return f * p; return 10 * p; }
+// un événement (mise à jour, sortie) tombe-t-il dans la période couverte par ce point ?
+// Le tout premier point d'une courbe ne couvre aucune période : rien d'antérieur ne s'y rattache.
+const covers = (p, t) => isFinite(p.from) && t > p.from && t <= p.t;
+
+// repères possibles pour ce mod : ses mises à jour, et la sortie de mes autres mods
+function eventsOf(m) {
+  const ev = [];
+  for (const u of updatesOf.get(m.mod_id) || []) ev.push({ kind: "upd", t: u.t, label: upLabel(u),
+    text: `Mise à jour${u.version ? " " + upLabel(u) : ""}${u.name ? ` « ${u.name} »` : ""}` });
+  for (const o of mine) {
+    if (o.mod_id === m.mod_id || !o.date_added) continue;
+    const short = o.name.length > 24 ? o.name.slice(0, 23).trimEnd() + "…" : o.name;
+    ev.push({ kind: "rel", t: o.date_added * 1000, label: "Sortie : " + short, text: `Sortie de « ${o.name} »` });
+  }
+  return ev.sort((a, b) => a.t - b.t);
+}
+
+function niceMax(v) { if (v <= 0) return 1; const p = Math.pow(10, Math.floor(Math.log10(v))); for (const f of [1, 2, 2.5, 4, 5, 6, 8, 10]) if (f * p >= v) return f * p; return 10 * p; }
 
 function inRange(day) { // le jour fait-il partie de la période choisie (7 j, 30 j ou tout) ?
   if (state.range === "all") return true;
@@ -304,74 +341,105 @@ function inRange(day) { // le jour fait-il partie de la période choisie (7 j, 3
 }
 
 function drawChart(m) {
-  const full = buildSeries(m);
-  const pts = full.mine.filter(p => inRange(p.day));
-  const ref = full.ref ? full.ref.filter(p => inRange(p.day)) : null;
+  const active = MKEYS.filter(k => state.metrics.has(k));
+  const sets = active.map(k => {
+    const full = buildSeries(m, k);
+    return { k, full, pts: full.mine.filter(p => inRange(p.day)), ref: full.ref ? full.ref.filter(p => inRange(p.day)) : [] };
+  });
+  const master = sets[0].pts, fullMaster = sets[0].full.mine; // mêmes jours pour les trois mesures
   const box = document.getElementById("chart"), svg = box.querySelector("svg"), tip = box.querySelector(".tip");
-  // mises à jour couvertes par un point affiché (le point qui suit la mise à jour en montre l'effet)
-  const ups = (updatesOf.get(m.mod_id) || []).filter(u => pts.some(p => u.t > p.from && u.t <= p.t));
-  const leg = [];
-  if ((ref && ref.length) || ups.length) leg.push(`<span><i></i>${esc(m.name)}</span>`);
-  if (ref && ref.length) leg.push(`<span><i class="ref"></i>Médiane de la catégorie</span>`);
-  if (ups.length) leg.push(`<span><i class="upd"></i>Mise à jour du mod</span>`);
+
+  // repères : on ne garde que ceux qui tombent dans la période affichée
+  const allEv = eventsOf(m).filter(e => fullMaster.some(p => covers(p, e.t)));
+  const shown = allEv.filter(e => state.marks[e.kind] && master.some(p => covers(p, e.t)));
+  const hasRef = sets.some(s => s.ref.length);
+  const leg = [`<span><i></i>Ton mod</span>`];
+  if (hasRef) leg.push(`<span><i class="ref"></i>Médiane de la catégorie</span>`);
   document.getElementById("legend").innerHTML = leg.join("");
-  if (pts.length < 2) {
-    const msg = full.mine.length >= 2
+  const kinds = [["upd", "Mises à jour"], ["rel", "Sorties de mes autres mods"]].filter(([k]) => allEv.some(e => e.kind === k));
+  const mk = document.getElementById("markSeg");
+  mk.innerHTML = kinds.map(([k, l]) => `<button class="pill" data-k="${k}" aria-pressed="${state.marks[k]}"><i class="${k}"></i>${l}</button>`).join("");
+  mk.querySelectorAll("button").forEach(b => b.onclick = () => {
+    state.marks[b.dataset.k] = !state.marks[b.dataset.k];
+    try { localStorage.setItem("gbtracker.marks", JSON.stringify(state.marks)); } catch (e) {}
+    drawChart(m);
+  });
+
+  if (master.length < 2) {
+    const msg = fullMaster.length >= 2
       ? `Pas assez de relevés sur ${state.range === "7" ? "les 7 derniers jours" : "les 30 derniers jours"} : choisis une période plus longue.`
       : `${state.mode === "gain" ? "Le gain par jour s'affichera après 3 relevés." : "La courbe s'affichera après 2 relevés."} Reviens demain.`;
     svg.outerHTML = `<div class="empty">${msg}</div>`; return;
   }
-  const W = 1060, H = 300, L = 56, R = 16, T = 12, B = 30;
-  const t0 = toDate(pts[0].day), t1 = toDate(pts[pts.length - 1].day);
+  const W = 1060, H = 320, L = 56, R = 64, T = 12, B = 30;
+  const t0 = toDate(master[0].day), t1 = toDate(master[master.length - 1].day);
   const x = d => L + (W - L - R) * ((toDate(d) - t0) / Math.max(DAY, t1 - t0));
-  const vmax = niceMax(Math.max(...pts.map(p => p.v), ...(ref || []).map(p => p.v)));
-  const vmin = Math.min(0, ...pts.map(p => p.v));
+  // une seule échelle, recalculée sur les courbes affichées : masquer les vues « agrandit » les autres
+  const allV = sets.flatMap(s => [...s.pts, ...s.ref].map(p => p.v));
+  const vmax = niceMax(Math.max(...allV)), vmin = Math.min(0, ...allV);
   const y = v => T + (H - T - B) * (1 - (v - vmin) / (vmax - vmin));
   const ticks = [0, .25, .5, .75, 1].map(f => vmin + f * (vmax - vmin));
   const path = arr => arr.map((p, i) => {
     const gap = i && (toDate(p.day) - toDate(arr[i - 1].day)) / DAY > 3; // trou de plus de 3 jours : on lève le crayon
     return `${i && !gap ? "L" : "M"}${x(p.day).toFixed(1)},${y(p.v).toFixed(1)}`;
   }).join("");
-  const xUp = u => {
-    const i = pts.findIndex(p => u.t > p.from && u.t <= p.t);
-    if (i <= 0) return x(pts[Math.max(0, i)].day);
-    const a0 = pts[i - 1], a1 = pts[i], f = Math.min(1, Math.max(0, (u.t - a0.t) / Math.max(1, a1.t - a0.t)));
+  // repère placé à son heure réelle, entre les deux points qui l'encadrent
+  const xEv = e => {
+    const i = master.findIndex(p => covers(p, e.t));
+    if (i <= 0) return x(master[Math.max(0, i)].day);
+    const a0 = master[i - 1], a1 = master[i], f = Math.min(1, Math.max(0, (e.t - a0.t) / Math.max(1, a1.t - a0.t)));
     return x(a0.day) + (x(a1.day) - x(a0.day)) * f;
   };
-  const marks = ups.map(u => {
-    const ux = xUp(u), right = ux > W - R - 70;
-    return `<line x1="${ux.toFixed(1)}" x2="${ux.toFixed(1)}" y1="${T}" y2="${H - B}" stroke="var(--text-muted)" stroke-width="1.5" stroke-dasharray="2 3"/>
-      <text x="${(right ? ux - 5 : ux + 5).toFixed(1)}" y="${T + 11}" text-anchor="${right ? "end" : "start"}" font-size="11.5" fill="var(--text-secondary)">${esc(upLabel(u))}</text>`;
+  // étiquettes des repères : décalées d'une ligne quand elles se chevaucheraient
+  const rowsEnd = [];
+  const marks = shown.map(e => {
+    const ex = xEv(e), w = e.label.length * 6.3 + 6, right = ex + 5 + w > W - 4;
+    const x0 = right ? ex - 5 - w : ex + 5;
+    let row = rowsEnd.findIndex(end => end < x0 - 6);
+    if (row < 0) row = rowsEnd.length;
+    rowsEnd[row] = x0 + w;
+    return `<line x1="${ex.toFixed(1)}" x2="${ex.toFixed(1)}" y1="${T}" y2="${H - B}" stroke="var(--text-muted)" stroke-width="1.5" stroke-dasharray="${e.kind === "upd" ? "2 3" : "7 4"}"/>
+      <text x="${(right ? ex - 5 : ex + 5).toFixed(1)}" y="${T + 11 + row * 14}" text-anchor="${right ? "end" : "start"}" font-size="11.5" fill="var(--text-secondary)">${esc(e.label)}</text>`;
   }).join("");
-  const nX = Math.min(6, pts.length), xt = [];
-  for (let i = 0; i < nX; i++) xt.push(pts[Math.round(i * (pts.length - 1) / Math.max(1, nX - 1))].day);
+  // nom de chaque mesure au bout de sa courbe (écartés pour ne pas se chevaucher)
+  const ends = sets.map(s => ({ k: s.k, yy: y(s.pts[s.pts.length - 1].v) })).sort((a, b) => a.yy - b.yy);
+  for (let i = 1; i < ends.length; i++) ends[i].yy = Math.max(ends[i].yy, ends[i - 1].yy + 14);
+  const xl = x(master[master.length - 1].day);
+  const nX = Math.min(6, master.length), xt = [];
+  for (let i = 0; i < nX; i++) xt.push(master[Math.round(i * (master.length - 1) / Math.max(1, nX - 1))].day);
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
   svg.innerHTML = `
     ${ticks.map(v => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--grid)"/>
       <text x="${L - 8}" y="${y(v) + 4}" text-anchor="end" font-size="11.5" fill="var(--text-muted)">${fmt(v)}</text>`).join("")}
     ${[...new Set(xt)].map(d => `<text x="${x(d)}" y="${H - 8}" text-anchor="middle" font-size="11.5" fill="var(--text-muted)">${dayLabel(d)}</text>`).join("")}
     ${marks}
-    ${ref && ref.length ? `<path d="${path(ref)}" fill="none" stroke="var(--ref)" stroke-width="2" stroke-dasharray="5 4"/>` : ""}
-    <path d="${path(pts)}" fill="none" stroke="var(--series-1)" stroke-width="2" stroke-linejoin="round"/>
+    ${sets.map(s => s.ref.length ? `<path d="${path(s.ref)}" fill="none" stroke="${MCOLOR[s.k]}" stroke-width="1.5" stroke-dasharray="5 4" opacity=".75"/>` : "").join("")}
+    ${sets.map(s => `<path d="${path(s.pts)}" fill="none" stroke="${MCOLOR[s.k]}" stroke-width="2" stroke-linejoin="round"/>`).join("")}
+    ${ends.map(e => `<text x="${xl + 8}" y="${e.yy + 4}" font-size="11.5" fill="var(--text-secondary)">${MSHORT[e.k]}</text>`).join("")}
     <line id="xh" y1="${T}" y2="${H - B}" stroke="var(--text-muted)" stroke-width="1" visibility="hidden"/>
-    <circle id="dot" r="4.5" fill="var(--series-1)" stroke="var(--surface-1)" stroke-width="2" visibility="hidden"/>
+    ${sets.map(s => `<circle class="dot" data-k="${s.k}" r="4.5" fill="${MCOLOR[s.k]}" stroke="var(--surface-1)" stroke-width="2" visibility="hidden"/>`).join("")}
     <rect x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent" id="hit"/>`;
-  const hit = svg.querySelector("#hit"), xh = svg.querySelector("#xh"), dot = svg.querySelector("#dot");
-  const refMap = new Map((ref || []).map(p => [p.day, p.v]));
+  const hit = svg.querySelector("#hit"), xh = svg.querySelector("#xh"), dots = [...svg.querySelectorAll(".dot")];
+  const byDay = sets.map(s => ({ k: s.k, p: new Map(s.pts.map(p => [p.day, p])), r: new Map(s.ref.map(p => [p.day, p.v])) }));
   hit.onmousemove = e => {
     const r = svg.getBoundingClientRect(), px = (e.clientX - r.left) * W / r.width;
-    let best = pts[0]; for (const p of pts) if (Math.abs(x(p.day) - px) < Math.abs(x(best.day) - px)) best = p;
-    xh.setAttribute("x1", x(best.day)); xh.setAttribute("x2", x(best.day)); xh.setAttribute("visibility", "visible");
-    dot.setAttribute("cx", x(best.day)); dot.setAttribute("cy", y(best.v)); dot.setAttribute("visibility", "visible");
+    let best = master[0]; for (const p of master) if (Math.abs(x(p.day) - px) < Math.abs(x(best.day) - px)) best = p;
+    const bx = x(best.day);
+    xh.setAttribute("x1", bx); xh.setAttribute("x2", bx); xh.setAttribute("visibility", "visible");
+    let topY = H;
+    byDay.forEach((s, i) => { const p = s.p.get(best.day); if (!p) return; const py = y(p.v); topY = Math.min(topY, py);
+      dots[i].setAttribute("cx", bx); dots[i].setAttribute("cy", py); dots[i].setAttribute("visibility", "visible"); });
     const unit = state.mode === "gain" ? " /jour" : "";
-    tip.innerHTML = `<div>${toDate(best.day).toLocaleDateString("fr-FR", { weekday: "short", day: "numeric", month: "long" })}</div>
-      <div>${METRICS[state.metric]} : <b>${fmt(best.v)}</b>${unit}</div>${best.launch ? `<div style="color:var(--text-muted)">${state.mode === "gain" ? "Premier jour : depuis la publication" : "Publication"} (${new Date(m.date_added * 1000).toLocaleString("fr-FR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })})</div>` : ""}${ups.filter(u => u.t > best.from && u.t <= best.t).map(u => `<div style="color:var(--text-secondary)">Mise à jour${u.version ? " " + esc(upLabel(u)) : ""}${u.name ? ` « ${esc(u.name)} »` : ""} · ${fmtWhen(u.t)}</div>`).join("")}${refMap.has(best.day) ? `<div style="color:var(--text-muted)">Médiane catégorie : <b>${fmt(refMap.get(best.day))}</b>${unit}</div>` : ""}`;
+    const lines = byDay.map(s => { const p = s.p.get(best.day); if (!p) return "";
+      return `<div><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${MCOLOR[s.k]};margin-right:6px"></span>${METRICS[s.k]} : <b>${fmt(p.v)}</b>${unit}${s.r.has(best.day) ? ` <span style="color:var(--text-muted)">· médiane ${fmt(s.r.get(best.day))}</span>` : ""}</div>`; }).join("");
+    const evs = shown.filter(ev => covers(best, ev.t)).map(ev => `<div style="color:var(--text-secondary)">${esc(ev.text)} · ${fmtWhen(ev.t)}</div>`).join("");
+    tip.innerHTML = `<div>${toDate(best.day).toLocaleDateString("fr-FR", { weekday: "short", day: "numeric", month: "long" })}</div>${lines}${best.launch ? `<div style="color:var(--text-muted)">${state.mode === "gain" ? "Premier jour : depuis la publication" : "Publication"} (${fmtWhen(m.date_added * 1000)})</div>` : ""}${evs}`;
     tip.style.display = "block";
-    const bx = x(best.day) * r.width / W, flip = bx > r.width - 220;
-    tip.style.left = (flip ? bx - tip.offsetWidth - 12 : bx + 12) + "px";
-    tip.style.top = (y(best.v) * r.height / H - 20) + "px";
+    const sx = bx * r.width / W, flip = sx > r.width - 260;
+    tip.style.left = (flip ? sx - tip.offsetWidth - 12 : sx + 12) + "px";
+    tip.style.top = Math.max(0, topY * r.height / H - 20) + "px";
   };
-  hit.onmouseleave = () => { tip.style.display = "none"; xh.setAttribute("visibility", "hidden"); dot.setAttribute("visibility", "hidden"); };
+  hit.onmouseleave = () => { tip.style.display = "none"; xh.setAttribute("visibility", "hidden"); dots.forEach(d => d.setAttribute("visibility", "hidden")); };
 }
 
 // ---------- classements ----------
