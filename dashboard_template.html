@@ -41,7 +41,7 @@ button.pill[aria-pressed="true"] { background: var(--text-primary); color: var(-
 .tile .val { font-size: 28px; font-weight: 650; letter-spacing: -0.5px; margin: 2px 0; font-variant-numeric: tabular-nums; }
 .tile .meta { color: var(--text-muted); font-size: 12.5px; }
 .tile .trend { color: var(--text-secondary); font-size: 12.5px; margin-top: 6px; cursor: help; }
-.trend span { font-size: 14px; } .trend .up { color: var(--good); } .trend .down { color: var(--bad); } .trend .flat { color: var(--text-muted); font-weight: 700; } .trend .light { color: var(--text-muted); font-weight: 700; }
+.trend span { font-size: 14px; } .trend .up { color: var(--good); } .trend .down { color: var(--bad); } .trend .flat { color: var(--text-muted); font-weight: 700; } .trend .lup { color: color-mix(in srgb, var(--good) 50%, var(--surface-1)); font-weight: 700; } .trend .ldown { color: color-mix(in srgb, var(--bad) 50%, var(--surface-1)); font-weight: 700; }
 .up { color: var(--good); } .down { color: var(--bad); }
 .toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
 .legend { display: flex; gap: 16px; color: var(--text-secondary); font-size: 12.5px; }
@@ -208,10 +208,10 @@ function trend(id, num, den, R) {
 }
 // une ligne prête à afficher ; scale : 1 pour « par jour », 1000 pour « pour 1 000 vues »
 function trendLine(t, scale, unit, what, R) {
-  const help = `Les ${R} derniers jours comparés aux ${Math.round(t.spanUsual || TREND_BASE)} jours d'avant. Flèche colorée : écart de plus de 10 % et plus grand que ce que le hasard expliquerait (test au seuil de 5 %). Flèche grise : écart de plus de 10 %, moins net.`;
+  const help = `Les ${R} derniers jours comparés aux ${Math.round(t.spanUsual || TREND_BASE)} jours d'avant. Flèche colorée : écart de plus de 10 % et plus grand que ce que le hasard expliquerait (test au seuil de 5 %). Flèche pâle : écart de plus de 10 %, moins net.`;
   if (t.dir == null) return `<div class="trend" title="${help}"><span class="flat">·</span> Tendance : pas encore assez d'historique</div>`;
-  const [cls, sym, word] = t.dir > 0 ? (t.strong ? ["up", "▲", "en hausse"] : ["light", "↗", "légère hausse"])
-    : t.dir < 0 ? (t.strong ? ["down", "▼", "en baisse"] : ["light", "↘", "légère baisse"]) : ["flat", "–", "stable"];
+  const [cls, sym, word] = t.dir > 0 ? (t.strong ? ["up", "▲", "en hausse"] : ["lup", "↗", "légère hausse"])
+    : t.dir < 0 ? (t.strong ? ["down", "▼", "en baisse"] : ["ldown", "↘", "légère baisse"]) : ["flat", "–", "stable"];
   const Word = word[0].toUpperCase() + word.slice(1);
   // rythme par jour : la valeur récente est déjà écrite juste au-dessus, on ne donne que l'habituel
   const body = what === "short" ? `${Word} (habituellement ${fmt(t.usual * scale)}${unit})`
